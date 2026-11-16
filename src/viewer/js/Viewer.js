@@ -1207,7 +1207,7 @@ class Viewer
         }
         if (this.galleryViewer && this.galleryViewer.isVisible())
         {
-            newPath += "&g=" + (this.galleryViewer.isMapMode ? "m" : "g")
+            newPath += "&m=" + (this.galleryViewer.isMapMode ? "m" : "g")
         }
         if (this.commentsViewer && this.commentsViewer.isVisible())
         {
