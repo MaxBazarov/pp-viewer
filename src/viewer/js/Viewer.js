@@ -1037,6 +1037,7 @@ class Viewer
         if (newPage.type !== "modal")
         {
             this.lastRegularPage = newPage
+            this.lastRegularPageLink = link
         }
 
         // zoom content if the new page dimensions differ from the previous

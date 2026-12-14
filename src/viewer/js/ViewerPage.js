@@ -267,12 +267,12 @@ class ViewerPage
             const foundLinks = []
             page.links.forEach((link) =>
             {
-                link.reaction.forEach((reaction) =>
+                link.reactions.forEach((reaction) =>
                 {
                     if (reaction.frameIndex != null && reaction.frameIndex == this.index) foundLinks.push(link);
                 })
             }, this)
-            if (foundReactions.length != 0)
+            if (foundLinks.length)
             {
                 // return the page index which has link to modal                    
                 foundPage = page
@@ -1223,7 +1223,7 @@ function handleLinkEvent(event, customEvent = undefined, reactionIndex = 0, obj 
 
         if (destPage.type == "modal")
         {
-            viewer.goTo(destPage.index);
+            viewer.goTo(destPage.index, link);
             return
         }
         if (reaction.navigationType === "SWAP")
