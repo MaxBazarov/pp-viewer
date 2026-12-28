@@ -1089,18 +1089,9 @@ select:focus {
     transition: transform .24s, box-shadow .24s;
 }
 
-.galleryItemAbs {
-    position: absolute;
-    background: none;
-}
-
 .galleryArtboardAbs.active,
 .grid-cell.active {
     border: 3px solid var(--color-accent);
-}
-
-.galleryArtboardAbsHidden {
-    opacity: 0.2;
 }
 
 .galleryArtboardAbs .label {
