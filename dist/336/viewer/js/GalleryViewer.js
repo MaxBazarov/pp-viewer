@@ -107,6 +107,7 @@ const GALLERY_CARD_RADIUS = 5
 const GALLERY_CARD_BORDER_WIDTH = 3
 const GALLERY_SHADOW_HOVER_DURATION = 240
 const GALLERY_FULL_IMAGE_ZOOM = 0.5
+const GALLERY_LABEL_FONT_SIZE = 12
 
 const GALLERY_SHADOW_NORMAL = { offsetY: 2, blur: 4, spread: 1, alpha: 0.08 }
 const GALLERY_SHADOW_HOVER = { offsetY: 5, blur: 32, spread: 0, alpha: 0.3 }
@@ -125,6 +126,90 @@ function galleryFullSrc(page)
     if (story.singleFile)
         return IMAGES[page.image] || IMAGES[encodeURIComponent(page.image)]
     return encodeURIComponent(viewer.files) + "/" + page.image
+}
+
+let galleryLabelFontInfo = null
+
+function galleryGetLabelFontInfo()
+{
+    if (!galleryLabelFontInfo)
+    {
+        const style = getComputedStyle(document.body)
+        galleryLabelFontInfo = {
+            family: style.fontFamily,
+            lineHeight: parseFloat(style.lineHeight) || 20
+        }
+    }
+    return galleryLabelFontInfo
+}
+
+// Builds a single-line label texture. The label never wraps: long titles simply
+// get a wider texture. Text is rendered at the current device pixel ratio.
+function galleryBuildLabelCanvas(label, dpr)
+{
+    const text = label.text || ""
+    const comment = label.commentText || ""
+    if (!text && !comment) return null
+
+    const fontInfo = galleryGetLabelFontInfo()
+    const titleFont = GALLERY_LABEL_FONT_SIZE + "px " + fontInfo.family
+    const commentFont = "bold " + GALLERY_LABEL_FONT_SIZE + "px " + fontInfo.family
+    const lineHeight = fontInfo.lineHeight
+
+    const canvas = document.createElement("canvas")
+    const ctx = canvas.getContext("2d")
+    ctx.font = titleFont
+    const titleWidth = text ? ctx.measureText(text).width : 0
+    let commentWidth = 0
+    if (comment)
+    {
+        ctx.font = commentFont
+        commentWidth = ctx.measureText(comment).width
+    }
+
+    const gap = comment ? 8 : 0
+    const textWidth = titleWidth + gap + commentWidth
+    if (textWidth <= 0) return null
+
+    // A little transparent padding prevents clipping glyph overhangs.
+    const cssWidth = textWidth + 2
+    const cssHeight = lineHeight
+
+    canvas.width = Math.max(1, Math.ceil(cssWidth * dpr))
+    canvas.height = Math.max(1, Math.ceil(cssHeight * dpr))
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.clearRect(0, 0, cssWidth, cssHeight)
+    ctx.textBaseline = "middle"
+    ctx.fillStyle = label.color
+
+    ctx.font = titleFont
+    ctx.fillText(text, 0, cssHeight / 2)
+    if (comment)
+    {
+        ctx.font = commentFont
+        ctx.fillText(comment, titleWidth + gap, cssHeight / 2)
+    }
+
+    return {
+        canvas: canvas,
+        width: canvas.width / dpr,
+        height: canvas.height / dpr
+    }
+}
+
+// Label positions mirror the old DOM labels. Fonts stay 12px; the label moves
+// with the page and zooms out of sight below GALLERY_FRAME_LABEL_MINZOOM.
+function galleryLabelRenderBox(label, zoom, baseLeft, baseTop)
+{
+    const source = label.source
+    const styleLeft = Math.round(source.globalLeft * zoom + GALLERY_LEFTRIGH_MARGIN)
+    const labelTopScene = source.globalTop
+        - (zoom < 0.5 ? (GALLERY_FRAME_LABEL_HEIGHT / zoom * 0.6) : GALLERY_FRAME_LABEL_HEIGHT)
+    const styleTop = Math.round(labelTopScene * zoom + GALLERY_TOP_MARGIN)
+    return {
+        left: baseLeft + styleLeft,
+        top: baseTop + styleTop
+    }
 }
 
 function galleryPageHoverMix(page, now = performance.now())
@@ -227,6 +312,7 @@ class GalleryWebGLRenderer
 
         this.entries = []
         this.entryByIndex = new Map()
+        this.labelCache = new Map()
 
         this.canvas.addEventListener("webglcontextlost", (event) =>
         {
@@ -578,6 +664,7 @@ class GalleryWebGLRenderer
         this.shadowProgram = null
         this.borderProgram = null
         this.quadBuffer = null
+        this.labelCache.clear()
 
         this.entries.forEach(function (entry)
         {
@@ -839,7 +926,7 @@ class GalleryWebGLRenderer
         if (this.gl) this.gl.viewport(0, 0, width, height)
     }
 
-    _drawImage(entry, texture, x, y, width, height, opacity)
+    _drawTexture(texture, x, y, width, height, opacity)
     {
         const gl = this.gl
         gl.useProgram(this.program)
@@ -933,6 +1020,65 @@ class GalleryWebGLRenderer
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
     }
 
+    _getLabelTexture(label, dpr)
+    {
+        const gl = this.gl
+        const textKey = label.text + "\u0000" + label.commentText
+        let entry = this.labelCache.get(label.key)
+
+        if (entry && entry.textKey === textKey && entry.color === label.color && entry.dpr === dpr)
+            return entry
+
+        const built = galleryBuildLabelCanvas(label, dpr)
+        if (!built)
+        {
+            if (entry && entry.texture) gl.deleteTexture(entry.texture)
+            this.labelCache.delete(label.key)
+            return null
+        }
+
+        const texture = this._uploadTexture(built.canvas)
+        if (!texture) return null
+
+        if (entry && entry.texture) gl.deleteTexture(entry.texture)
+        entry = {
+            texture: texture,
+            width: built.width,
+            height: built.height,
+            textKey: textKey,
+            color: label.color,
+            dpr: dpr
+        }
+        this.labelCache.set(label.key, entry)
+        return entry
+    }
+
+    _drawLabels(baseLeft, baseTop, canvasRect, scaleX, scaleY)
+    {
+        if (this.owner.zoom < GALLERY_FRAME_LABEL_MINZOOM) return
+        const labels = this.owner.galleryLabels
+        if (!labels || labels.length === 0) return
+
+        const dpr = scaleX
+        for (let i = 0; i < labels.length; i++)
+        {
+            const label = labels[i]
+            const entry = this._getLabelTexture(label, dpr)
+            if (!entry) continue
+
+            const box = galleryLabelRenderBox(label, this.owner.zoom, baseLeft, baseTop)
+            const x = (box.left - canvasRect.left) * scaleX
+            const y = (box.top - canvasRect.top) * scaleY
+            const width = entry.width * scaleX
+            const height = entry.height * scaleY
+            if (width <= 0 || height <= 0) continue
+            if (x + width <= 0 || y + height <= 0) continue
+            if (x >= this.canvas.width || y >= this.canvas.height) continue
+
+            this._drawTexture(entry.texture, x, y, width, height, 1)
+        }
+    }
+
     render()
     {
         const gl = this.gl
@@ -976,12 +1122,13 @@ class GalleryWebGLRenderer
                 ? entry.fullTexture
                 : entry.texture
             if (visible && texture)
-                this._drawImage(entry, texture, x, y, width, height, box.opacity)
+                this._drawTexture(texture, x, y, width, height, box.opacity)
 
             if (cardStyle && cardStyle.active)
                 this._drawBorder(cardStyle, box, canvasRect, scaleX, scaleY, accentColor)
         }
 
+        this._drawLabels(baseLeft, baseTop, canvasRect, scaleX, scaleY)
         gl.flush()
     }
 }
@@ -998,6 +1145,7 @@ class GalleryCanvas2DRenderer
         this.ctx = canvas.getContext("2d", { alpha: true })
         this.entries = entries || []
         this.entryByIndex = entryByIndex || new Map()
+        this.labelCanvasCache = new Map()
     }
 
     addPage(page)
@@ -1176,6 +1324,59 @@ class GalleryCanvas2DRenderer
         ctx.restore()
     }
 
+    _getLabelCanvas(label, dpr)
+    {
+        const textKey = label.text + "\u0000" + label.commentText
+        let entry = this.labelCanvasCache.get(label.key)
+
+        if (entry && entry.textKey === textKey && entry.color === label.color && entry.dpr === dpr)
+            return entry
+
+        const built = galleryBuildLabelCanvas(label, dpr)
+        if (!built)
+        {
+            this.labelCanvasCache.delete(label.key)
+            return null
+        }
+
+        entry = {
+            canvas: built.canvas,
+            width: built.width,
+            height: built.height,
+            textKey: textKey,
+            color: label.color,
+            dpr: dpr
+        }
+        this.labelCanvasCache.set(label.key, entry)
+        return entry
+    }
+
+    _drawLabels(ctx, baseLeft, baseTop, canvasRect, scaleX, scaleY)
+    {
+        if (this.owner.zoom < GALLERY_FRAME_LABEL_MINZOOM) return
+        const labels = this.owner.galleryLabels
+        if (!labels || labels.length === 0) return
+
+        const dpr = scaleX
+        for (let i = 0; i < labels.length; i++)
+        {
+            const label = labels[i]
+            const entry = this._getLabelCanvas(label, dpr)
+            if (!entry) continue
+
+            const box = galleryLabelRenderBox(label, this.owner.zoom, baseLeft, baseTop)
+            const x = (box.left - canvasRect.left) * scaleX
+            const y = (box.top - canvasRect.top) * scaleY
+            const width = entry.width * scaleX
+            const height = entry.height * scaleY
+            if (width <= 0 || height <= 0) continue
+            if (x + width <= 0 || y + height <= 0) continue
+            if (x >= this.canvas.width || y >= this.canvas.height) continue
+
+            ctx.drawImage(entry.canvas, x, y, width, height)
+        }
+    }
+
     render()
     {
         const ctx = this.ctx
@@ -1236,6 +1437,7 @@ class GalleryCanvas2DRenderer
                 this._drawBorder(ctx, cardStyle, box, canvasRect, scaleX, scaleY, accentColor)
         }
 
+        this._drawLabels(ctx, baseLeft, baseTop, canvasRect, scaleX, scaleY)
         ctx.globalAlpha = 1
     }
 }
@@ -1367,6 +1569,7 @@ class GalleryViewer extends AbstractViewer
         this.galleryRenderer = null
         this.webglRenderer = null
         this.searchOverlayLayer = null
+        this.galleryLabels = []
         this.hoveredFramePage = null
         this.pointerOverCanvas = false
         this.lastPointer = null
@@ -1733,21 +1936,28 @@ class GalleryViewer extends AbstractViewer
 
     _updateCommentCounters(pagesInfo)
     {
+        let changed = false
+
         this.pages.forEach(function (page)
         {
-            const pageID = page.getHash()
-            const pageInfo = pagesInfo[pageID]
-            if (!pageInfo)
-            {
-                //console.log("Can't find page info for " + pageID);
-                return
-            }
-            //
+            const label = page.galleryLabel
+            if (!label) return
+
+            const pageInfo = pagesInfo[page.getHash()]
+            if (!pageInfo) return
+
             let text = ""
             if (pageInfo['commentsTotal'] != 0) text = "(" + pageInfo['commentsTotal'] + " comments)"
-            //
-            bySel("#gallery #grid #l" + page.index + " #comm").innerHTML = text;
+
+            page.galleryCommentText = text
+            if (label.commentText !== text)
+            {
+                label.commentText = text
+                changed = true
+            }
         }, this);
+
+        if (changed) this._scheduleRender()
     }
 
     handleKeyDown(event)
@@ -1927,6 +2137,7 @@ class GalleryViewer extends AbstractViewer
 
     buildContent()
     {
+        this.galleryLabels = []
         story.groups.forEach(function (group)
         {
             this.buildContent_Group(group)
@@ -1956,24 +2167,18 @@ class GalleryViewer extends AbstractViewer
 
     buildContent_Section(section, group)
     {
-        //
-        {
-            //
-            var labelDiv = document.createElement("div");
-            labelDiv.style.left = "0px";
-            labelDiv.style.top = "0px";
-            //labelDiv.style.width = "0px";
-            //labelDiv.style.height = "0px";
-            labelDiv.style.fontSize = "12px";
-            labelDiv.style.color = invertColor(section.backColor);
-            labelDiv.style.zIndex = "3";
-            labelDiv.className = "label galleryAbsFrameLabel hidden";
-            labelDiv.innerHTML = section.name;
-            //
-            this.divGrid.appendChild(labelDiv);
-            //            
-            section.label_div = labelDiv
+        const label = {
+            key: "s" + section.index,
+            source: section,
+            text: section.name || "",
+            commentText: "",
+            color: invertColor(section.backColor),
+            page: null,
+            section: section
         }
+        section.label = label
+        this.galleryLabels.push(label)
+
         // Show frame itself
         {
             var div = document.createElement("div");
@@ -1996,41 +2201,24 @@ class GalleryViewer extends AbstractViewer
     {
         let y = page.globalTop
 
-        /// build frame label
+        // Frame labels are rendered as WebGL textures, so no label DOM is
+        // created. Non-frame items have no label.
         if (page.isFrame)
         {
-            //
-            //
-            var labelDiv = document.createElement("div");
-            labelDiv.id = "l" + page.index;
-            labelDiv.style.left = "0px";
-            labelDiv.style.top = "0px";
-            //labelDiv.style.width = "0px";
-            //labelDiv.style.height = "0px";
-            labelDiv.style.fontSize = "12px";
-            labelDiv.style.color = invertColor(group.backColor);
-            labelDiv.style.zIndex = "3";
-            labelDiv.className = "label galleryAbsFrameLabel hidden";
-            //            
-            {
-                var textDiv = document.createElement("div");
-                textDiv.id = "text";
-                textDiv.innerHTML = page.title;
-                labelDiv.appendChild(textDiv);
+            const label = {
+                key: "p" + page.index,
+                source: page,
+                text: page.title || "",
+                commentText: page.galleryCommentText || "",
+                color: invertColor(group.backColor),
+                page: page,
+                section: null
             }
-
-            if (viewer.commentsViewer)
-            {
-                var commDiv = document.createElement("div");
-                commDiv.id = "comm";
-                labelDiv.appendChild(commDiv);
-            }
-            this.divGrid.appendChild(labelDiv);
-            //            
-            page.label_div = labelDiv
+            page.galleryLabel = label
+            this.galleryLabels.push(label)
         } else
         {
-            page.label_div = null
+            page.galleryLabel = null
         }
 
         page.galleryHoverTarget = 0
@@ -2150,14 +2338,6 @@ class GalleryViewer extends AbstractViewer
 
     positionContent_Page(page)
     {
-        // position frame label
-        if (page.label_div)
-        {
-            let top = page.globalTop - (this.zoom < 0.5 ? (GALLERY_FRAME_LABEL_HEIGHT / this.zoom * 0.6) : GALLERY_FRAME_LABEL_HEIGHT)
-            page.label_div.style.top = this._posToStyleValue(top, GALLERY_TOP_MARGIN)
-            page.label_div.style.left = this._posToStyleValue(page.globalLeft, GALLERY_LEFTRIGH_MARGIN)
-            showEl(page.label_div, this.zoom >= GALLERY_FRAME_LABEL_MINZOOM);
-        }
         // position frame itself
         if (page.div)
         {

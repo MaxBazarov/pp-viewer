@@ -1067,18 +1067,6 @@ select:focus {
     background: none;
 }
 
-.galleryAbsFrameLabel {
-    position: absolute;
-    background: none;
-    text-align: left;
-    display: flex;
-}
-
-.galleryAbsFrameLabel #comm {
-    padding-left: 8px;
-    font-weight: bold;
-}
-
 
 .galleryArtboardAbs {
     position: absolute;
@@ -1094,16 +1082,6 @@ select:focus {
     border: 3px solid var(--color-accent);
 }
 
-.galleryArtboardAbs .label {
-    color: var(--color-secondary);
-    font-size: 12px;
-}
-
-.galleryArtboardAbs.active .label {
-    color: var(--color-active);
-}
-
-.galleryArtboardAbs image {}
 
 #gallery #grid svg {
     z-index: 61;
