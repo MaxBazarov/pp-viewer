@@ -571,7 +571,7 @@ class Viewer
                 }
                 // Found a group
                 const groupIndex = foundGroups[0].index;
-                const foundGroupPages = story.pages.filter(p => p.groupIndex == groupIndex);
+                const foundGroupPages = story.pages.filter(p => p.groupIndex == groupIndex && p.type == "regular");
                 if (!foundGroupPages)
                 {
                     console.log(`Can't find a first page by groupIndex "${groupIndex}"`);
