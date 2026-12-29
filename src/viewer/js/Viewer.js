@@ -551,7 +551,7 @@ class Viewer
                 frameID = searchParams.get("node-id");
             }
         }
-        const isFrameInternal = fileKey == story.fileKey;
+        const isFrameInternal = story.fileKey == undefined || fileKey == story.fileKey;
         let internalFrameIndex = null;
         if (isFrameInternal)
         {
@@ -562,8 +562,23 @@ class Viewer
                 internalFrameIndex = foundPages[0].index;
             } else
             {
-                console.log(`Can't find page by node-id "${locFrameID}"`);
-                return null;
+                // Search for Figma page, not for a frame
+                const foundGroups = story.groups.filter(p => p.id == locFrameID);
+                if (!foundGroups)
+                {
+                    console.log(`Can't find page or group by id "${locFrameID}"`);
+                    return null;
+                }
+                // Found a group
+                const groupIndex = foundGroups[0].index;
+                const foundGroupPages = story.pages.filter(p => p.groupIndex == groupIndex);
+                if (!foundGroupPages)
+                {
+                    console.log(`Can't find a first page by groupIndex "${groupIndex}"`);
+                    return null;
+                }
+                internalFrameIndex = foundGroupPages[0].index;
+                frameID = foundGroupPages[0].id;
             }
         }
         return {
@@ -586,7 +601,6 @@ class Viewer
     _convFigmaURL_Local(url)
     {
         if (!url.includes("figma.com")) return url;
-        if (story.fileKey === undefined || story.fileKey === "") return url;
 
         const urlInfo = this._parseFigmaURL(url);
         if (urlInfo == null) return "";
